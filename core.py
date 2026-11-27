@@ -5,7 +5,10 @@ import math
 import os
 import random
 import re
+import shutil
 import struct
+import subprocess
+import sys
 import threading
 import unicodedata
 import wave
@@ -137,6 +140,20 @@ def sound_path(name: str, settings: Settings) -> Path:
     if custom and Path(custom).exists():
         return Path(custom)
     return SOUND_DIR / f"{name}.wav"
+
+
+def play_sound(path: Path) -> None:
+    """効果音を再生する。Windows は winsound、Linux は aplay/paplay（標準機能のみ・wav 専用）。"""
+    try:
+        if sys.platform == "win32":
+            import winsound
+            winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC)
+        else:
+            exe = shutil.which("paplay") or shutil.which("aplay")
+            if exe:
+                subprocess.Popen([exe, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass  # 音が鳴らなくても抽選は続ける
 
 
 # ---- OBS 用出力（ブラウザソース） ---------------------------------------

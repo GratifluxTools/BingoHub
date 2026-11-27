@@ -1,32 +1,31 @@
 """BingoHub のUI（Flet）。"""
-import base64
-
 import flet as ft
 
 from core import (DEFAULT_COLORS, Bingo, DisplayServer, Settings, ensure_default_sounds,
-                  parse_numbers, sound_path)
+                  parse_numbers, play_sound, sound_path)
 
 
 def main(page: ft.Page):
     page.title = "BingoHub"
-    page.padding = 16
+    page.padding = 12
     page.theme_mode = ft.ThemeMode.DARK
-    page.scroll = ft.ScrollMode.AUTO
+    page.window.width = 1280
+    page.window.height = 860
+    page.window.min_width = 900
+    page.window.min_height = 640
 
     settings = Settings.load()
     ensure_default_sounds()
     game = Bingo(settings.low, settings.high)
     game.sequence = parse_numbers(settings.test_sequence)
     server = DisplayServer()
-    audio = ft.Audio(autoplay=False)
-    page.overlay.append(audio)
 
-    big = ft.Text("--", size=160, weight=ft.FontWeight.BOLD)
-    status = ft.Text("")
-    recent = ft.Row(wrap=True, spacing=6, run_spacing=6)
-    board = ft.Row(wrap=True, spacing=4, run_spacing=4)
+    big = ft.Text("--", size=110, weight=ft.FontWeight.BOLD)
+    status = ft.Text("", size=16)
+    recent = ft.Row(wrap=True, spacing=8, run_spacing=8)
+    board = ft.GridView(expand=True, max_extent=76, spacing=6, run_spacing=6, child_aspect_ratio=1.0)
     view_mode = ft.Dropdown(
-        label="表示", value="board", width=180,
+        label="表示", value="board", width=190,
         options=[ft.dropdown.Option("board", "全番号表"), ft.dropdown.Option("drawn", "当選番号のみ")],
         on_change=lambda e: refresh(),
     )
@@ -34,35 +33,29 @@ def main(page: ft.Page):
                           keyboard_type=ft.KeyboardType.NUMBER, on_submit=lambda e: manual_submit())
     start_text = ft.TextField(label="途中から開始（既に出た番号・カンマ区切り）", expand=True)
 
-    def chip(n: int, c: dict, on: bool = True) -> ft.Container:
+    def ball(n: int, c: dict, on: bool = True, size: int = 60) -> ft.Container:
         return ft.Container(
-            content=ft.Text(str(n), size=18, weight=ft.FontWeight.BOLD, color=c["fg"]),
-            width=52, height=52, border_radius=26, alignment=ft.alignment.center,
+            content=ft.Text(str(n), size=int(size * 0.42), weight=ft.FontWeight.BOLD, color=c["fg"]),
+            width=size, height=size, border_radius=size / 2, alignment=ft.alignment.center,
             bgcolor=c["drawn"] if on else c["undrawn"],
         )
-
-    def play(name: str) -> None:
-        audio.src_base64 = base64.b64encode(sound_path(name, settings).read_bytes()).decode()
-        audio.update()
-        audio.play()
 
     def refresh(sound: str | None = None) -> None:
         c = settings.colors
         last = game.drawn[-1] if game.drawn else None
         big.value = "--" if last is None else str(last)
         big.color = c["accent"]
-        recent.controls = [chip(n, c) for n in reversed(game.drawn[-6:-1])]
+        recent.controls = [ball(n, c, True, 56) for n in reversed(game.drawn[-9:-1])]
         if view_mode.value == "drawn":
-            board.controls = [chip(n, c) for n in sorted(game.drawn)]
+            board.controls = [ball(n, c, True, 64) for n in sorted(game.drawn)]
         else:
             drawn = set(game.drawn)
-            board.controls = [chip(n, c, n in drawn) for n in range(game.low, game.high + 1)]
-        remain = len(game.pool())
-        status.value = f"{len(game.drawn)} 個出ています（残り {remain}）"
+            board.controls = [ball(n, c, n in drawn, 64) for n in range(game.low, game.high + 1)]
+        status.value = f"{len(game.drawn)} 個出ています（残り {len(game.pool())}）"
         server.update(game.state(c, view_mode.value))
         page.update()
         if sound:
-            play(sound)
+            play_sound(sound_path(sound, settings))
 
     def draw_auto(e):
         n = game.draw()
@@ -118,7 +111,7 @@ def main(page: ft.Page):
 
     def pick_sound(name: str):
         pending["name"] = name
-        picker.pick_files(allow_multiple=False, allowed_extensions=["wav", "mp3", "ogg"])
+        picker.pick_files(allow_multiple=False, allowed_extensions=["wav"])
 
     def reset_sound(name: str):
         settings.sounds.pop(name, None)
@@ -131,8 +124,7 @@ def main(page: ft.Page):
     labels = {"bg": "背景", "fg": "文字", "accent": "大きい番号", "drawn": "出た番号", "undrawn": "未出の番号"}
     f_colors = {k: ft.TextField(label=v, value=settings.colors.get(k, DEFAULT_COLORS[k]), width=160)
                 for k, v in labels.items()}
-    f_test = ft.TextField(label="動作確認用の出目（カンマ区切り。本番では空欄）",
-                          value=settings.test_sequence, multiline=False)
+    f_test = ft.TextField(label="動作確認用の出目（カンマ区切り。本番では空欄）", value=settings.test_sequence)
     f_port = ft.TextField(label="OBS出力ポート", value=str(settings.server_port), width=160)
     sw_server = ft.Switch(label="OBS用出力サーバーを起動", value=settings.server_on)
     settings_error = ft.Text("", color=ft.Colors.RED)
@@ -165,7 +157,7 @@ def main(page: ft.Page):
         return ft.Row([
             ft.Text(title, width=80),
             sound_labels[name],
-            ft.OutlinedButton("差し替え", on_click=lambda e, n=name: pick_sound(n)),
+            ft.OutlinedButton("差し替え(wav)", on_click=lambda e, n=name: pick_sound(n)),
             ft.TextButton("既定に戻す", on_click=lambda e, n=name: reset_sound(n)),
         ])
 
@@ -177,7 +169,7 @@ def main(page: ft.Page):
             ft.Text("色（#RRGGBB）", weight=ft.FontWeight.BOLD),
             ft.Row([f_colors["bg"], f_colors["fg"], f_colors["accent"]], wrap=True),
             ft.Row([f_colors["drawn"], f_colors["undrawn"]], wrap=True),
-            ft.Text("効果音（wav / mp3 / ogg）", weight=ft.FontWeight.BOLD),
+            ft.Text("効果音（wav のみ）", weight=ft.FontWeight.BOLD),
             sound_row("draw", "抽選音"),
             sound_row("end", "終了音"),
             ft.Divider(),
@@ -196,11 +188,21 @@ def main(page: ft.Page):
         settings_error.value = ""
         page.open(dlg)
 
-    page.add(
-        ft.Row([
-            ft.Container(big, expand=2, alignment=ft.alignment.center),
-            ft.Column([status, ft.Text("直近の番号"), recent], expand=3),
-        ]),
+    top = ft.Row(
+        [
+            ft.Container(
+                ft.Column([big], alignment=ft.MainAxisAlignment.CENTER,
+                          horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                expand=3, height=240,
+            ),
+            ft.Container(
+                ft.Column([status, ft.Text("直近の番号", size=14), recent], spacing=8),
+                expand=2, height=240, padding=ft.padding.only(left=12),
+            ),
+        ],
+        height=240,
+    )
+    controls = ft.Column([
         ft.Row([
             ft.ElevatedButton("抽選", icon=ft.Icons.PLAY_ARROW, on_click=draw_auto, height=48),
             manual,
@@ -214,8 +216,9 @@ def main(page: ft.Page):
             ft.OutlinedButton("途中から開始", on_click=preload),
             ft.IconButton(ft.Icons.SETTINGS, tooltip="設定", on_click=open_settings),
         ]),
-        board,
-    )
+    ])
+
+    page.add(ft.Column([top, controls, board], expand=True, spacing=10))
 
     if settings.server_on:
         server.start(settings.server_port)
