@@ -1,0 +1,12 @@
+[project]
+name = "bingohub"
+version = "0.1.0"
+description = "OBS 向けのビンゴ抽選アプリ（Flet 製）"
+requires-python = ">=3.10"
+dependencies = ["flet==0.28.3"]
+
+[tool.flet]
+org = "dev.bingohub"
+product = "BingoHub"
+company = "Personal"
+copyright = "Copyright 2026"
