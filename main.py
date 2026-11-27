@@ -1,8 +1,12 @@
 """BingoHub のUI（Flet）。"""
+import random
+import threading
+import time
+
 import flet as ft
 
-from core import (DEFAULT_COLORS, Bingo, DisplayServer, Settings, ensure_default_sounds,
-                  parse_numbers, play_sound, sound_path)
+from core import (DEFAULT_COLORS, OUTPUT_SIZES, Bingo, DisplayServer, Settings, ensure_default_sounds,
+                  parse_numbers, play_sound, size_tuple, sound_path)
 
 
 def main(page: ft.Page):
@@ -19,6 +23,7 @@ def main(page: ft.Page):
     game = Bingo(settings.low, settings.high)
     game.sequence = parse_numbers(settings.test_sequence)
     server = DisplayServer()
+    rolling = {"on": False}
 
     big = ft.Text("--", size=110, weight=ft.FontWeight.BOLD)
     status = ft.Text("", size=16)
@@ -40,46 +45,89 @@ def main(page: ft.Page):
             bgcolor=c["drawn"] if on else c["undrawn"],
         )
 
+    def layout() -> dict:
+        return {"size": size_tuple(settings.out_size),
+                "footer": {"source": settings.footer_source, "time": settings.footer_time}}
+
     def refresh(sound: str | None = None) -> None:
         c = settings.colors
-        last = game.drawn[-1] if game.drawn else None
-        big.value = "--" if last is None else str(last)
+        if not rolling["on"]:
+            last = game.drawn[-1] if game.drawn else None
+            big.value = "--" if last is None else str(last)
         big.color = c["accent"]
-        recent.controls = [ball(n, c, True, 56) for n in reversed(game.drawn[-9:-1])]
+        recent.controls = [ball(n, c, True, 56) for n in reversed(game.drawn[-6:-1])]
         if view_mode.value == "drawn":
             board.controls = [ball(n, c, True, 64) for n in sorted(game.drawn)]
         else:
             drawn = set(game.drawn)
             board.controls = [ball(n, c, n in drawn, 64) for n in range(game.low, game.high + 1)]
         status.value = f"{len(game.drawn)} 個出ています（残り {len(game.pool())}）"
-        server.update(game.state(c, view_mode.value))
+        server.update(game.state(c, view_mode.value, layout()))
         page.update()
         if sound:
             play_sound(sound_path(sound, settings))
 
+    def animate_roll(seconds: float, final: int) -> None:
+        """抽選演出：指定秒数のあいだ、まだ出ていない番号をランダムに表示してから確定する。"""
+        prev = [n for n in game.drawn if n != final]
+        candidates = [n for n in range(game.low, game.high + 1) if n not in prev]
+        end = time.time() + seconds
+        while time.time() < end and candidates:
+            big.value = str(random.choice(candidates))
+            page.update()
+            time.sleep(0.07)
+        rolling["on"] = False
+        refresh("end" if not game.pool() else "draw")
+
     def draw_auto(e):
+        if rolling["on"]:
+            return
         n = game.draw()
         if n is None:
             status.value = "すべての番号が出ました"
             page.update()
             return
-        refresh("end" if not game.pool() else "draw")
+        game.roll_id += 1
+        game.roll_seconds = settings.roll_seconds
+        if settings.roll_seconds <= 0:
+            refresh("end" if not game.pool() else "draw")
+            return
+        rolling["on"] = True
+        # 演出中はOBS側も同じ演出をする。表の確定は演出後
+        refresh_state_only()
+        threading.Thread(target=animate_roll, args=(settings.roll_seconds, n), daemon=True).start()
+
+    def refresh_state_only():
+        server.update(game.state(settings.colors, view_mode.value, layout()))
 
     def manual_submit(e=None):
+        if rolling["on"]:
+            return
         nums = parse_numbers(manual.value)
-        ok = [n for n in nums if game.accept(n)]
+        ok = [n for n in nums if game.accept(n, "manual")]
         manual.value = ""
+        if ok:
+            game.roll_id += 1
+            game.roll_seconds = 0.0  # 手動入力は演出なし
         refresh("draw" if ok else None)
         if len(ok) < len(nums):
             status.value += "（範囲外・出済みの番号は無視しました）"
             page.update()
 
     def undo(e):
+        if rolling["on"]:
+            return
         game.undo()
+        game.roll_id += 1
+        game.roll_seconds = 0.0
         refresh()
 
     def reset(e):
+        if rolling["on"]:
+            return
         game.reset()
+        game.roll_id += 1
+        game.roll_seconds = 0.0
         refresh()
 
     def preload(e):
@@ -124,6 +172,11 @@ def main(page: ft.Page):
     labels = {"bg": "背景", "fg": "文字", "accent": "大きい番号", "drawn": "出た番号", "undrawn": "未出の番号"}
     f_colors = {k: ft.TextField(label=v, value=settings.colors.get(k, DEFAULT_COLORS[k]), width=160)
                 for k, v in labels.items()}
+    f_roll = ft.TextField(label="抽選演出の秒数（0で演出なし）", value=str(settings.roll_seconds), width=260)
+    dd_size = ft.Dropdown(label="OBS出力サイズ", value=settings.out_size, width=260,
+                          options=[ft.dropdown.Option(k, v) for k, v in OUTPUT_SIZES.items()])
+    sw_src = ft.Switch(label="フッターに直近の抽選方法を表示", value=settings.footer_source)
+    sw_time = ft.Switch(label="フッターに現在時刻を表示（yyyy/mm/dd hh:mm:ss）", value=settings.footer_time)
     f_test = ft.TextField(label="動作確認用の出目（カンマ区切り。本番では空欄）", value=settings.test_sequence)
     f_port = ft.TextField(label="OBS出力ポート", value=str(settings.server_port), width=160)
     sw_server = ft.Switch(label="OBS用出力サーバーを起動", value=settings.server_on)
@@ -132,19 +185,24 @@ def main(page: ft.Page):
     def save_settings(e):
         try:
             low, high, port = int(f_low.value), int(f_high.value), int(f_port.value)
-            if low >= high:
+            roll = float(f_roll.value)
+            if low >= high or roll < 0:
                 raise ValueError
         except ValueError:
-            settings_error.value = "数値を正しく入力してください（最小 < 最大）"
+            settings_error.value = "数値を正しく入力してください（最小 < 最大、演出秒数は 0 以上）"
             page.update()
             return
         settings.low, settings.high, settings.server_port = low, high, port
+        settings.roll_seconds = roll
+        settings.out_size = dd_size.value
+        settings.footer_source, settings.footer_time = sw_src.value, sw_time.value
         settings.colors = {k: f.value.strip() for k, f in f_colors.items()}
         settings.test_sequence = f_test.value
         settings.server_on = sw_server.value
         settings.save()
         game.low, game.high = low, high
         game.drawn = [n for n in game.drawn if game.in_range(n)]
+        game.sources = game.sources[:len(game.drawn)]
         game.sequence = parse_numbers(settings.test_sequence)
         if settings.server_on:
             server.start(port)
@@ -169,6 +227,12 @@ def main(page: ft.Page):
             ft.Text("色（#RRGGBB）", weight=ft.FontWeight.BOLD),
             ft.Row([f_colors["bg"], f_colors["fg"], f_colors["accent"]], wrap=True),
             ft.Row([f_colors["drawn"], f_colors["undrawn"]], wrap=True),
+            ft.Text("抽選演出・OBS出力", weight=ft.FontWeight.BOLD),
+            ft.Row([f_roll, dd_size]),
+            ft.Text("OBSのブラウザソースは、選んだ出力サイズと同じ幅・高さに設定してください。",
+                    size=12),
+            sw_src,
+            sw_time,
             ft.Text("効果音（wav のみ）", weight=ft.FontWeight.BOLD),
             sound_row("draw", "抽選音"),
             sound_row("end", "終了音"),
@@ -177,7 +241,7 @@ def main(page: ft.Page):
             f_port,
             f_test,
             settings_error,
-        ], scroll=ft.ScrollMode.AUTO, height=520, tight=True, width=640),
+        ], scroll=ft.ScrollMode.AUTO, height=560, tight=True, width=680),
         actions=[
             ft.TextButton("キャンセル", on_click=lambda e: page.close(dlg)),
             ft.ElevatedButton("保存", on_click=save_settings),

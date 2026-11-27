@@ -47,3 +47,23 @@ def test_undo_and_reset():
 def test_invalid_range_raises():
     with pytest.raises(ValueError):
         Bingo(10, 10)
+
+
+def test_sources_follow_draw_undo_and_preload():
+    g = Bingo(1, 75)
+    g.preload([10])
+    g.accept(20)
+    g.sequence = [30]
+    assert g.draw() == 30
+    assert g.sources == ["preload", "manual", "auto"]
+    g.undo()
+    assert g.sources == ["preload", "manual"]
+    g.reset()
+    assert g.sources == []
+
+
+def test_state_contains_layout_and_last_source():
+    g = Bingo(1, 75)
+    g.accept(5, "manual")
+    st = g.state({"bg": "#000"}, "board", {"size": [1920, 1080], "footer": {"source": True, "time": True}})
+    assert st["last"] == 5 and st["last_source"] == "manual" and st["size"] == [1920, 1080]
