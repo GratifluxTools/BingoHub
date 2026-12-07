@@ -49,8 +49,7 @@ def main(page: ft.Page):
     )
     recent = ft.Row(wrap=True, spacing=8, run_spacing=8)
     board = ft.GridView(expand=True, max_extent=76, spacing=6, run_spacing=6, child_aspect_ratio=1.0)
-    letter_view = ft.Column(scroll=ft.ScrollMode.AUTO, expand=True)
-    board_holder = ft.Column([board], expand=True)
+    letter_view = ft.Column(scroll=ft.ScrollMode.AUTO, expand=True, visible=False)
     view_mode = ft.Dropdown(
         label="表示", value="board", width=190,
         options=[ft.dropdown.Option("board", "全番号表"), ft.dropdown.Option("drawn", "当選番号のみ")],
@@ -103,14 +102,14 @@ def main(page: ft.Page):
         big.color = c["accent"]
         recent.controls = [ball(n, c, True, 56) for n in reversed(game.drawn[-6:-1])]
         drawn = set(game.drawn)
-        if view_mode.value == "drawn":
-            board_holder.controls = [board]
-            board.controls = [ball(n, c, True, 64) for n in sorted(game.drawn)]
-        elif use_letters():
-            board_holder.controls = [letter_view]
+        letters = use_letters()
+        board.visible = not letters
+        letter_view.visible = letters
+        if letters:
             letter_view.controls = [build_letters(c, drawn)]
+        elif view_mode.value == "drawn":
+            board.controls = [ball(n, c, True, 64) for n in sorted(game.drawn)]
         else:
-            board_holder.controls = [board]
             board.controls = [ball(n, c, n in drawn, 64) for n in range(game.low, game.high + 1)]
         test_badge.visible = bool(settings.test_sequence.strip())
         status.value = f"{len(game.drawn)} 個出ています（残り {len(game.pool())}）"
@@ -453,12 +452,12 @@ def main(page: ft.Page):
         ft.Row([
             start_text,
             ft.OutlinedButton("途中から開始", on_click=preload),
-            *copy_buttons,
             ft.IconButton(ft.Icons.SETTINGS, tooltip="設定", on_click=open_settings),
-        ], wrap=True),
+        ]),
+        ft.Row(copy_buttons, wrap=True),
     ])
 
-    page.add(ft.Column([top, controls, board_holder], expand=True, spacing=10))
+    page.add(ft.Column([top, controls, board, letter_view], expand=True, spacing=10))
     refresh()
 
     if saved and saved["drawn"]:
